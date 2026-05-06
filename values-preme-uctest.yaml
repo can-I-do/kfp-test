@@ -204,6 +204,44 @@ argoWorkflows:
   configMapName: "workflow-controller-configmap"
   manageConfigMap: true   # ← true = Chart überschreibt bestehende ConfigMap
 
+  # Executor-Ressourcen aus alter Config übernommen
+  executor:
+    resources:
+      requests:
+        cpu: "0.01"
+        memory: "32Mi"
+      limits:
+        cpu: "1"
+        memory: "50Gi"   # ← aus alter Config (war "50G", korrigiert auf "50Gi")
+
+  # Workflow TTL und Parallelism aus alter Config (workflowDefaults)
+  workflowDefaults:
+    ttlSecondsAfterSuccess: 600
+    ttlSecondsAfterFailure: 600
+    ttlSecondsAfterCompletion: 600
+    parallelism: 3
+
+  # mainContainerEnv – in JEDEN Pipeline-Step-Container injiziert.
+  # Enthält Umgebungs-spezifische Konfiguration aus alter workflow-controller-configmap.
+  # HINWEIS: S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY kommen in KFP 2.x über den
+  # Driver/Launcher (nicht mehr direkt injiziert). Pipeline-Code der diese Vars
+  # direkt liest muss auf boto3/KFP-SDK umgestellt werden.
+  mainContainerEnv:
+    - name: S3_ENDPOINT_URL
+      value: "https://baws-k8s-thf.idst.ibaintern.de"
+    - name: S3_BUCKET
+      value: "modelltraining-dev-preme-uctest"
+    - name: AWS_REQUEST_CHECKSUM_CALCULATION
+      value: "WHEN_REQUIRED"
+    - name: RDBMS_ENDPOINT
+      value: "N5253022.sdst.sbaintern.de:49837"
+    - name: MLFLOW_URL
+      value: "mlflow.004-preme-uctest-kubeflow"
+    - name: LABELSTUDIO_URL
+      value: "labelstudio.004-preme-uctest-ide"
+    - name: MASKING_RULES
+      value: "S3_ACCESS_KEY_ID,S3_SECRET_ACCESS_KEY,RDBMS_USERNAME,RDBMS_PASSWORD"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 6. AUTH / MULTI-USER (OIDC via STS)
 #
@@ -306,6 +344,27 @@ extraEnv:
 # ──────────────────────────────────────────────────────────────────────────────
 
 priorityClassName: "workflow-controller"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# NODE AFFINITY + TOLERATIONS (aus alter Config übernommen)
+#
+# affinity:    Keine GPU-Nodes (arbeitsagentur.de/nvidia darf nicht existieren)
+# tolerations: Stateful-Nodes erlauben (stateful=true Taint)
+# ──────────────────────────────────────────────────────────────────────────────
+
+tolerations:
+  - effect: NoSchedule
+    key: stateful
+    operator: Equal
+    value: "true"
+
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: arbeitsagentur.de/nvidia
+              operator: DoesNotExist
 
 # ──────────────────────────────────────────────────────────────────────────────
 # 12. INGRESS (Zugriff analog zur alten Umgebung)
@@ -423,6 +482,89 @@ resources:
 
 profileController:
   enabled: false
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PER-USER SERVICE ACCOUNTS
+#
+# Aus alter Config: users: [kiaa989a]
+# Jeder User bekommt eigenen SA + wird zur pipeline-runner RoleBinding hinzugefügt.
+# ──────────────────────────────────────────────────────────────────────────────
+
+users:
+  - kiaa989a
+
+# ──────────────────────────────────────────────────────────────────────────────
+# VAULT-INTEGRATION (External Secrets Operator)
+#
+# Alte Config:
+#   vaultPath: idst/training/uctest
+#   cluster:   preme
+#   project:   sep61-aat
+#   availabilityZone: vfz1
+#
+# Vault-Auth-Mount-Pfad aus alter SecretStore:
+#   i-{{ availabilityZone }}-{{ cluster }}/{{ availabilityZone }}-{{ project }}
+#   → i-vfz1-preme/vfz1-sep61-aat
+#
+# Aktivieren sobald external-secrets Operator im Cluster verfügbar ist.
+# Dann: objectStore.existingSecret: "mlpipeline-minio-artifact" (wird durch ExternalSecret erstellt)
+#       postgresql.existingSecret:  "<release>-postgres-secret"
+# ──────────────────────────────────────────────────────────────────────────────
+
+# ──────────────────────────────────────────────────────────────────────────────
+# ISTIO
+#
+# Aus alter Config:
+#   allowaccess.fromnamespaces: [preme-uctest-ide]
+#   allowaccess.tonamespaces:   [001-oauth2-proxy, preme-uctest-mlflow, ...]
+#   oauth2.host:                sts-i.arbeitsagentur.de
+#   oauth2.allowedGroup:        11506.uctest-ds
+#   oauth2.groupClaimsUsed:     true
+#   app.adminLogin:             svc_sep63-preme
+#   webproxy.excludeOutboundPorts: "4724"
+# ──────────────────────────────────────────────────────────────────────────────
+
+istio:
+  enabled: true
+  excludeOutboundPorts: "4724"   # ← Proxy-Port aus Istio-Traffic ausschließen
+
+  oidc:
+    enabled: true
+    host: "sts-i.arbeitsagentur.de"
+    tokenHeader: "X-Auth-Request-Access-Token"
+
+  allowAccessFromNamespaces:
+    - preme-uctest-ide
+
+  groupClaimsUsed: true
+  allowedGroup: "11506.uctest-ds"
+  adminLogin: "svc_sep63-preme"
+
+  allowAccessToNamespaces:
+    - 001-oauth2-proxy
+    - preme-uctest-mlflow
+    - preme-uctest-webproxy
+    - preme-uctest-vaultwarden
+
+  dbServiceEntry:
+    enabled: true
+    protocol: TLS   # PostgreSQL über TLS (non-Standard Port 49837)
+
+# ──────────────────────────────────────────────────────────────────────────────
+vault:
+  enabled: false   # ← auf true setzen wenn external-secrets Operator verfügbar
+  server: "https://vault-bapc.idst.ibaintern.de"
+  kvPath: "secret"
+  authMountPath: "i-vfz1-preme/vfz1-sep61-aat"
+  role: "svc-hcvault-sep61-aat"
+  serviceAccountName: "svc-hcvault-sep61-aat"
+  # Vault-Pfad aus alter Config: idst/training/uctest/datascientist
+  secretPath: "idst/training/uctest/datascientist"
+  # Property-Namen im Vault-Secret (aus alter maskingRules / ExternalSecret)
+  s3AccessKeyProperty: "S3_ACCESS_KEY_ID"
+  s3SecretKeyProperty: "S3_SECRET_ACCESS_KEY"
+  dbUsernameProperty: "RDBMS_USERNAME"
+  dbPasswordProperty: "RDBMS_PASSWORD"
 
 # =============================================================================
 # MIRROR-CHECKLISTE FÜR NEXUS

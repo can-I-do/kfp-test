@@ -161,6 +161,33 @@ argoWorkflows:
   # false = ConfigMap muss manuell gepflegt werden (Inhalt in NOTES.txt)
   manageConfigMap: true
 
+  # Ressourcen für den Argo-Executor (emissary-Sidecar in jedem Workflow-Pod)
+  executor:
+    resources:
+      requests:
+        cpu: "10m"
+        memory: "32Mi"
+      limits:
+        cpu: "1"
+        memory: "512Mi"
+
+  # workflowDefaults – gelten für alle Workflows im Namespace
+  workflowDefaults:
+    ttlSecondsAfterSuccess: 600
+    ttlSecondsAfterFailure: 600
+    ttlSecondsAfterCompletion: 600
+    parallelism: 3
+
+  # mainContainerEnv – Env-Vars die in JEDEN Pipeline-Step-Container injiziert werden.
+  # Nützlich für: RDBMS_ENDPOINT, MLFLOW_URL, S3_ENDPOINT, MASKING_RULES, usw.
+  # HINWEIS: extraEnv (Proxy-Vars) wird automatisch auch in mainContainer injiziert.
+  mainContainerEnv: []
+  # mainContainerEnv:
+  #   - name: RDBMS_ENDPOINT
+  #     value: "db.example.com:5432"
+  #   - name: MLFLOW_URL
+  #     value: "mlflow.my-namespace.svc"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 7. MULTI-USER / AUTH (OIDC / Keycloak)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -361,3 +388,88 @@ extraEnv: []
 
 profileController:
   enabled: false   # Auf true setzen wenn metacontroller installiert ist
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 16. PER-USER SERVICE ACCOUNTS
+#     Jeder Eintrag bekommt einen eigenen SA + wird zur pipeline-runner RoleBinding
+#     hinzugefügt. Nützlich für Multi-User-Umgebungen.
+# ──────────────────────────────────────────────────────────────────────────────
+
+users: []
+# users:
+#   - kiaa989a
+#   - kxyz1234
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 17. VAULT-INTEGRATION (External Secrets Operator)
+#     Voraussetzung: external-secrets.io Operator im Cluster installiert.
+#     vault.enabled: true → erstellt SecretStore + ExternalSecrets für S3 + DB.
+#     Die Chart-eigenen Secrets (secret-s3.yaml, secret-db.yaml) werden dann
+#     NICHT benötigt – existingSecret Felder setzen oder Secrets weglassen.
+# ──────────────────────────────────────────────────────────────────────────────
+
+vault:
+  enabled: false
+  server: "https://vault.example.com"
+  # KV-v2 Mount-Pfad im Vault
+  kvPath: "secret"
+  # Kubernetes-Auth Mount-Pfad (Format: i-<az>-<cluster>/<az>-<project>)
+  authMountPath: "kubernetes"
+  # Vault Role (korrespondiert mit Vault Policy)
+  role: "svc-hcvault-myproject"
+  # ServiceAccount Name für die Vault-Auth
+  serviceAccountName: "svc-hcvault-myproject"
+  # Vault Secret-Pfad wo S3- und DB-Credentials liegen
+  secretPath: "myproject/credentials"
+  # Property-Namen innerhalb des Vault-Secrets
+  s3AccessKeyProperty: "S3_ACCESS_KEY_ID"
+  s3SecretKeyProperty: "S3_SECRET_ACCESS_KEY"
+  dbUsernameProperty: "DB_USERNAME"
+  dbPasswordProperty: "DB_PASSWORD"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 18. ISTIO-INTEGRATION
+#     Aktiviert Istio-spezifische Ressourcen:
+#       - Sidecar (Egress-Kontrolle)
+#       - ServiceEntries (PostgreSQL, S3)
+#       - DestinationRules (k8s-API TLS-DISABLE, metadata-grpc ISTIO_MUTUAL)
+#       - RequestAuthentication (JWT/OIDC)
+#       - AuthorizationPolicies (Namespace-Whitelist, Gruppen-Check)
+#     Außerdem: Pod-Annotations für excludeOutboundPorts werden in alle
+#     Deployments und Argo workflowDefaults injiziert.
+# ──────────────────────────────────────────────────────────────────────────────
+
+istio:
+  enabled: false
+
+  # Proxy-Port vom Istio-Sidecar ausschließen (verhindert mTLS-Loop durch Proxy)
+  # Entspricht: traffic.sidecar.istio.io/excludeOutboundPorts
+  excludeOutboundPorts: ""
+
+  # RequestAuthentication – JWT-Validierung (ADFS / STS)
+  oidc:
+    enabled: false
+    host: "sts.example.com"
+    # HTTP-Header der das JWT-Token trägt (von oauth2-proxy gesetzt)
+    tokenHeader: "X-Auth-Request-Access-Token"
+
+  # AuthorizationPolicy: Welche Namespaces dürfen auf KFP zugreifen?
+  allowAccessFromNamespaces: []
+  # allowAccessFromNamespaces:
+  #   - my-ide-namespace
+
+  # JWT-Gruppen-Claim Prüfung (request.auth.claims[groups])
+  groupClaimsUsed: false
+  allowedGroup: ""
+  adminLogin: ""
+
+  # Sidecar Egress: Zusätzliche Namespaces erlauben (neben ./* und istio-system/*)
+  allowAccessToNamespaces: []
+  # allowAccessToNamespaces:
+  #   - 001-oauth2-proxy
+  #   - my-mlflow-namespace
+
+  # ServiceEntry für externe DB registrieren (nutzt postgresql.host/port)
+  dbServiceEntry:
+    enabled: true
+    protocol: TLS   # TLS oder TCP

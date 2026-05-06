@@ -129,3 +129,8 @@ subjects:
   - kind: ServiceAccount
     name: pipeline-runner
     namespace: {{ .Release.Namespace }}
+  {{- range .Values.users }}
+  - kind: ServiceAccount
+    name: {{ . }}
+    namespace: {{ $.Release.Namespace }}
+  {{- end }}

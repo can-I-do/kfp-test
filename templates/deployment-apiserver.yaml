@@ -15,7 +15,7 @@ spec:
       labels:
         app: ml-pipeline
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
     spec:
       securityContext:
         {{- include "kfp.podSecurityContext" . | nindent 8 }}

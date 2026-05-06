@@ -148,8 +148,29 @@ Verwendung in Deployment-Templates:
 {{- end }}
 
 {{/*
-Vollständiger Image-Pfad mit Unterstützung für:
-  - global.imageRegistry als Prefix (Standard)
-  - fullImage als direkter Override (für Bilder auf einer anderen Registry)
-Verwendung: include "kfp.image" (dict "imageConfig" .Values.images.xxx "global" .Values.global)
+Standard Pod-Annotations – werden in alle Deployments eingefügt.
+Enthält: cluster-autoscaler safe-to-evict + optionale Istio-Annotations.
+Verwendung in pod.metadata.annotations:
+  annotations:
+    {{- include "kfp.podAnnotations" . | nindent 8 }}
 */}}
+{{- define "kfp.podAnnotations" -}}
+cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+{{- if .Values.istio.enabled }}
+{{- if .Values.istio.excludeOutboundPorts }}
+traffic.sidecar.istio.io/excludeOutboundPorts: {{ .Values.istio.excludeOutboundPorts | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Cache-Server-spezifische Pod-Annotations (zusätzlich zu kfp.podAnnotations).
+Schließt den Webhook-Port 8443 von Istio-Inbound-Interception aus, damit der
+K8s API-Server direkt mit dem Cache-Webhook kommunizieren kann.
+*/}}
+{{- define "kfp.cacheServerAnnotations" -}}
+{{- include "kfp.podAnnotations" . }}
+{{- if .Values.istio.enabled }}
+traffic.sidecar.istio.io/excludeInboundPorts: "8443"
+{{- end }}
+{{- end }}

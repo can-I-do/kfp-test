@@ -1,0 +1,236 @@
+{{- if .Values.istio.enabled }}
+# =============================================================================
+# Istio-Ressourcen für KFP Standalone
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sidecar – Egress-Traffic-Kontrolle für den gesamten Namespace.
+# Erlaubt ausgehende Verbindungen nur zu explizit gelisteten Namespaces/Hosts.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.istio.io/v1beta1
+kind: Sidecar
+metadata:
+  name: default
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  egress:
+    - hosts:
+        - ./*              # Eigener Namespace
+        - istio-system/*   # Istio-System-Services
+        - default/*        # Kubernetes API Server
+        - 001-lgtm/*       # Tracing (Grafana LGTM)
+        {{- range .Values.istio.allowAccessToNamespaces }}
+        - {{ . }}/*
+        {{- end }}
+        # PostgreSQL-Host als externer Service (via ServiceEntry)
+        - ./{{ .Values.postgresql.host }}
+        {{- if .Values.objectStore.host }}
+        # S3-Endpoint als externer Service
+        - ./{{ .Values.objectStore.host }}
+        {{- end }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# ServiceEntry – PostgreSQL (externer RDBMS-Host)
+# Registriert den DB-Host im Service-Mesh damit Istio den Traffic kennt.
+# ─────────────────────────────────────────────────────────────────────────────
+{{- if .Values.istio.dbServiceEntry.enabled }}
+apiVersion: networking.istio.io/v1alpha3
+kind: ServiceEntry
+metadata:
+  name: kfp-rdbms-serviceentry
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  exportTo:
+    - .
+  hosts:
+    - {{ .Values.postgresql.host }}
+  location: MESH_EXTERNAL
+  ports:
+    - name: rdbmsport
+      number: {{ .Values.postgresql.port | int }}
+      protocol: {{ .Values.istio.dbServiceEntry.protocol }}
+  resolution: DNS
+---
+{{- end }}
+# ─────────────────────────────────────────────────────────────────────────────
+# ServiceEntry – S3-Object-Store (externer S3-Endpoint)
+# ─────────────────────────────────────────────────────────────────────────────
+{{- if .Values.objectStore.host }}
+apiVersion: networking.istio.io/v1alpha3
+kind: ServiceEntry
+metadata:
+  name: kfp-s3-serviceentry
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  exportTo:
+    - .
+  hosts:
+    - {{ .Values.objectStore.host }}
+  location: MESH_EXTERNAL
+  ports:
+    - name: s3port
+      number: {{ .Values.objectStore.port | int }}
+      protocol: {{ ternary "HTTPS" "HTTP" .Values.objectStore.secure }}
+  resolution: DNS
+---
+{{- end }}
+# ─────────────────────────────────────────────────────────────────────────────
+# DestinationRules
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Kubernetes API Server – TLS DISABLE (API Server nutzt kein Istio mTLS)
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: kfp-k8s-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  exportTo:
+    - {{ .Release.Namespace }}
+  host: kubernetes.default.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: DISABLE
+---
+# MLMD gRPC Service – ISTIO_MUTUAL (interne mTLS-Kommunikation)
+apiVersion: networking.istio.io/v1alpha3
+kind: DestinationRule
+metadata:
+  name: kfp-metadata-grpc-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  exportTo:
+    - {{ .Release.Namespace }}
+  host: metadata-grpc-service.{{ .Release.Namespace }}.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# RequestAuthentication – JWT-Validierung für OIDC-Tokens (ADFS/STS)
+# ─────────────────────────────────────────────────────────────────────────────
+{{- if .Values.istio.oidc.enabled }}
+apiVersion: security.istio.io/v1beta1
+kind: RequestAuthentication
+metadata:
+  name: {{ .Release.Name }}-request-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  jwtRules:
+    - forwardOriginalToken: true
+      issuer: {{ printf "http://%s/adfs/services/trust" .Values.istio.oidc.host | quote }}
+      jwksUri: {{ printf "https://%s/adfs/discovery/keys" .Values.istio.oidc.host | quote }}
+      fromHeaders:
+        - name: {{ .Values.istio.oidc.tokenHeader }}
+---
+{{- end }}
+# ─────────────────────────────────────────────────────────────────────────────
+# AuthorizationPolicies
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Intra-Namespace: Alle Pods im KFP-Namespace dürfen miteinander kommunizieren
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: kfp-allowallinternal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces:
+              - {{ .Release.Namespace }}
+---
+# Externer Zugriff: IDE-Namespace + optionale JWT-Gruppen-Prüfung
+{{- if .Values.istio.allowAccessFromNamespaces }}
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: kfp-allow-external-access
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  action: ALLOW
+  rules:
+    {{- if .Values.istio.groupClaimsUsed }}
+    # Zugriff per JWT-Gruppenanspruch (z.B. LDAP-Gruppe)
+    - from:
+        - source:
+            namespaces: {{ .Values.istio.allowAccessFromNamespaces | toYaml | nindent 14 }}
+      when:
+        - key: request.auth.claims[groups]
+          values:
+            - {{ .Values.istio.allowedGroup | quote }}
+    # Admin-Login (Service-Account ohne Gruppen-Claim)
+    {{- if .Values.istio.adminLogin }}
+    - from:
+        - source:
+            namespaces: {{ .Values.istio.allowAccessFromNamespaces | toYaml | nindent 14 }}
+      when:
+        - key: request.auth.claims[winaccountname]
+          values:
+            - {{ .Values.istio.adminLogin | quote }}
+            - {{ printf "%sD1" .Values.istio.adminLogin | quote }}
+    {{- end }}
+    {{- else }}
+    # Kein JWT-Check – Zugriff nur per Namespace-Whitelist
+    - from:
+        - source:
+            namespaces: {{ .Values.istio.allowAccessFromNamespaces | toYaml | nindent 14 }}
+    {{- end }}
+---
+{{- end }}
+# Workflow-Controller-Zugriff (Argo Workflows)
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: kfp-workflow-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/{{ .Release.Namespace }}/sa/argo-kubeflow
+    - {}
+  selector:
+    matchLabels:
+      app: workflow-controller
+---
+{{- if .Values.cache.enabled }}
+# Cache-Server Webhook – darf vom K8s API Server aufgerufen werden
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: kfp-service-cache-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  rules:
+    - {}
+  selector:
+    matchLabels:
+      app: cache-server
+---
+{{- end }}
+{{- end }}

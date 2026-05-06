@@ -14,6 +14,7 @@ metadata:
     # Verhindert, dass Argo seinen eigenen Wert zurückschreibt
     helm.sh/resource-policy: keep
 data:
+  # S3-Artifact-Repository für Argo Workflows
   artifactRepository: |
     archiveLogs: true
     s3:
@@ -27,6 +28,10 @@ data:
       secretKeySecret:
         name: mlpipeline-minio-artifact
         key: secretkey
+
+  # Argo Executor (emissary) – läuft als Sidecar in jedem Workflow-Pod
+  containerRuntimeExecutor: emissary
+
   executor: |
     imagePullPolicy: IfNotPresent
     securityContext:
@@ -38,4 +43,58 @@ data:
           - ALL
       seccompProfile:
         type: RuntimeDefault
+    {{- with .Values.argoWorkflows.executor.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- if .Values.extraEnv }}
+    env:
+    {{- range .Values.extraEnv }}
+    - name: {{ .name }}
+      value: {{ .value | quote }}
+    {{- end }}
+    {{- end }}
+
+  {{- if or .Values.argoWorkflows.mainContainerEnv .Values.extraEnv }}
+  # mainContainer – Env-Vars werden in JEDEN Pipeline-Step-Container injiziert.
+  # Nützlich für: RDBMS_ENDPOINT, MLFLOW_URL, S3-Konfiguration, Proxy-Einstellungen usw.
+  mainContainer: |
+    env:
+    {{- range .Values.argoWorkflows.mainContainerEnv }}
+    - name: {{ .name }}
+      value: {{ .value | quote }}
+    {{- end }}
+    {{- range .Values.extraEnv }}
+    - name: {{ .name }}
+      value: {{ .value | quote }}
+    {{- end }}
+  {{- end }}
+
+  # workflowDefaults – gilt für alle Workflows in diesem Namespace
+  workflowDefaults: |
+    metadata:
+      annotations:
+        {{- if and .Values.istio.enabled .Values.istio.excludeOutboundPorts }}
+        traffic.sidecar.istio.io/excludeOutboundPorts: {{ .Values.istio.excludeOutboundPorts | quote }}
+        {{- else }}
+        {}
+        {{- end }}
+    spec:
+      {{- with .Values.argoWorkflows.workflowDefaults.parallelism }}
+      parallelism: {{ . }}
+      {{- end }}
+      {{- with .Values.argoWorkflows.workflowDefaults }}
+      {{- if or .ttlSecondsAfterSuccess .ttlSecondsAfterFailure .ttlSecondsAfterCompletion }}
+      ttlStrategy:
+        {{- if .ttlSecondsAfterSuccess }}
+        secondsAfterSuccess: {{ .ttlSecondsAfterSuccess }}
+        {{- end }}
+        {{- if .ttlSecondsAfterFailure }}
+        secondsAfterFailure: {{ .ttlSecondsAfterFailure }}
+        {{- end }}
+        {{- if .ttlSecondsAfterCompletion }}
+        secondsAfterCompletion: {{ .ttlSecondsAfterCompletion }}
+        {{- end }}
+      {{- end }}
+      {{- end }}
 {{- end }}
