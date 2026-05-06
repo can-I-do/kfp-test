@@ -1,0 +1,363 @@
+# =============================================================================
+# Kubeflow Pipelines 2.16.0 – Helm Values
+# =============================================================================
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 1. ALLGEMEINE EINSTELLUNGEN
+# ──────────────────────────────────────────────────────────────────────────────
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Labels, die allen Ressourcen hinzugefügt werden
+commonLabels: {}
+# commonLabels:
+#   team: mlops
+#   env: production
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2. IMAGE-REGISTRY (Nexus / Private Registry)
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Globaler Registry-Prefix, der allen Images vorangestellt wird.
+# Beispiel: "nexus.example.com/kubeflow" → Images werden zu "nexus.example.com/kubeflow/kfp-api-server:2.16.0"
+# Leer lassen ("") um den Original-Registry aus dem Repository-Feld zu nutzen.
+global:
+  imageRegistry: "nexus.example.com"
+
+# Image Pull Secrets (müssen im Namespace existieren oder per imageCredentials erstellt werden)
+imagePullSecrets:
+  - name: nexus-pull-secret
+
+# Secret für die private Registry auto-erstellen (optional)
+imageCredentials:
+  create: false           # true = Secret aus username/password/email erstellen
+  name: nexus-pull-secret # Name des zu erstellenden Secrets
+  registry: "nexus.example.com"
+  username: ""
+  password: ""
+  email: ""
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. IMAGE-DEFINITIONEN
+#    Repository = Pfad NACH dem globalen Registry-Prefix (ohne vorangestellten Host)
+#    Wenn globalImageRegistry leer ist, wird repository als vollständiger Pfad genutzt
+# ──────────────────────────────────────────────────────────────────────────────
+
+images:
+  apiServer:
+    repository: kubeflow/kfp-api-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  frontend:
+    repository: kubeflow/kfp-frontend
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  persistenceAgent:
+    repository: kubeflow/kfp-persistence-agent
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  scheduledWorkflow:
+    repository: kubeflow/kfp-scheduled-workflow-controller
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  viewerCrd:
+    repository: kubeflow/kfp-viewer-crd-controller
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  visualization:
+    repository: kubeflow/kfp-visualization-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  metadataWriter:
+    repository: kubeflow/kfp-metadata-writer
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  metadataEnvoy:
+    repository: kubeflow/kfp-metadata-envoy
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # MLMD gRPC Server – separater Upstream (gcr.io), muss in Nexus gespiegelt sein
+  metadataGrpc:
+    repository: tfx-oss-public/ml_metadata_store_server
+    tag: "1.14.0"
+    pullPolicy: IfNotPresent
+
+  cacheServer:
+    repository: kubeflow/kfp-cache-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # Wird für Profile-Controller genutzt (Python + kubectl + boto3)
+  profileController:
+    repository: alpine/k8s
+    tag: "1.32.3"
+    pullPolicy: IfNotPresent
+
+  # Driver & Launcher werden zur Laufzeit in Pipeline-Pods injiziert (nicht als Deployment)
+  driver:
+    repository: kubeflow/kfp-driver
+    tag: "2.16.0"
+
+  launcher:
+    repository: kubeflow/kfp-launcher
+    tag: "2.16.0"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. POSTGRESQL (extern, bereits vorhanden)
+# ──────────────────────────────────────────────────────────────────────────────
+
+postgresql:
+  host: "postgres.example.com"
+  port: "5432"
+
+  # Datenbanknamen (werden automatisch angelegt, falls noch nicht vorhanden)
+  pipelineDb: "mlpipeline"
+  cacheDb:    "cachedb"
+  mlmdDb:     "mlmetadata"  # Für MLMD gRPC Server
+
+  # Option A: Vorhandenes Secret nutzen (muss keys 'username' und 'password' haben)
+  existingSecret: ""
+
+  # Option B: Credentials direkt eintragen (werden als Secret angelegt)
+  username: "kfp"
+  password: "changeme"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. OBJECT STORE – S3-kompatibel (extern)
+# ──────────────────────────────────────────────────────────────────────────────
+
+objectStore:
+  host: "minio.example.com"
+  port: "9000"
+  secure: false             # true = HTTPS/TLS
+  bucket: "mlpipeline"
+  region: "us-east-1"      # Region (Pflicht für boto3 im Profile-Controller)
+  keyFormat: "private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}"
+
+  # Option A: Vorhandenes Secret (keys: accesskey, secretkey)
+  existingSecret: ""
+
+  # Option B: Direkt eintragen
+  accessKey: "minio"
+  secretKey: "minio123"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 6. ARGO WORKFLOWS (bereits im gleichen Namespace installiert)
+# ──────────────────────────────────────────────────────────────────────────────
+
+argoWorkflows:
+  # Name des workflow-controller-configmap, der gepatcht werden soll
+  configMapName: "workflow-controller-configmap"
+  # true = ConfigMap wird durch diesen Chart erstellt/überschrieben
+  # false = ConfigMap muss manuell gepflegt werden (Inhalt in NOTES.txt)
+  manageConfigMap: true
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 7. MULTI-USER / AUTH (OIDC / Keycloak)
+# ──────────────────────────────────────────────────────────────────────────────
+
+auth:
+  # Aktiviert Multi-User-Modus (ClusterRole-Permissions für namespace-übergreifenden Zugriff)
+  multiUser: true
+
+  # HTTP-Header, den der OIDC-Proxy (z.B. oauth2-proxy) mit dem User-Identifier befüllt
+  userIdHeader: "kubeflow-userid"
+  userIdPrefix: ""
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 8. PIPELINE-KONFIGURATION
+# ──────────────────────────────────────────────────────────────────────────────
+
+pipeline:
+  autoUpdatePipelineDefaultVersion: "true"
+  cronScheduleTimezone: "Europe/Berlin"
+  defaultPipelineRoot: ""        # s3://bucket/path – leer = automatisch aus Object Store
+  conMaxLifeTime: "120s"
+  cacheStaleness: ""             # leer = kein Cache-Staleness-Limit
+  maximumCacheStaleness: ""
+  cacheNodeRestrictions: "false"
+  artifactsProxyEnabled: "false"
+  artifactRetentionDays: "0"    # 0 = unbegrenzt
+
+  # Optionaler Security Context für Pipeline-Pods (leer = KFP-Standardwerte)
+  defaultRunAsUser: ""
+  defaultRunAsGroup: ""
+  defaultRunAsNonRoot: ""
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 9. CACHE-SERVER WEBHOOK TLS
+# ──────────────────────────────────────────────────────────────────────────────
+
+cache:
+  enabled: true
+
+  # Option A: cert-manager nutzen (wenn im Cluster vorhanden)
+  certManager:
+    enabled: false
+    issuerRef:
+      name: "selfsigned-cluster-issuer"
+      kind: ClusterIssuer
+
+  # Option B: Selbst-signiertes Zertifikat via Helm (Standard)
+  # Wird bei jedem 'helm upgrade' neu generiert – reicht für den Anfang
+  tls:
+    # Vorhandenes Secret nutzen statt Helm-generiertem Cert
+    existingSecret: ""
+    # Laufzeit des generierten Zertifikats in Jahren
+    certValidity: 10
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 10. CRDs
+# ──────────────────────────────────────────────────────────────────────────────
+
+crds:
+  # true = CRDs werden durch diesen Chart installiert.
+  # ACHTUNG: Wenn die alte KFP-Installation bereits dieselben CRDs hat,
+  # müssen diese zunächst auf "adopt" migriert werden. Siehe NOTES.txt.
+  install: true
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 11. INGRESS (optional)
+# ──────────────────────────────────────────────────────────────────────────────
+
+ingress:
+  enabled: false
+  className: "nginx"
+  annotations: {}
+  #  nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  host: "kfp.example.com"
+  tls: []
+  # - secretName: kfp-tls
+  #   hosts:
+  #     - kfp.example.com
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 12. RESOURCES
+# ──────────────────────────────────────────────────────────────────────────────
+
+resources:
+  apiServer:
+    requests:
+      cpu: 250m
+      memory: 500Mi
+    limits: {}
+
+  frontend:
+    requests:
+      cpu: 10m
+      memory: 70Mi
+    limits: {}
+
+  persistenceAgent:
+    requests:
+      cpu: 120m
+      memory: 500Mi
+    limits: {}
+
+  scheduledWorkflow:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+    limits: {}
+
+  metadataGrpc:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits: {}
+
+  metadataEnvoy:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits: {}
+
+  metadataWriter:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+    limits: {}
+
+  cacheServer:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits: {}
+
+  viewerCrd:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits: {}
+
+  visualization:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits: {}
+
+  profileController:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits: {}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 13. POD SECURITY (Rancher-konform)
+# ──────────────────────────────────────────────────────────────────────────────
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 0
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 14. SCHEDULING
+# ──────────────────────────────────────────────────────────────────────────────
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# PriorityClass für alle KFP-Pods (leer = Cluster-Default)
+priorityClassName: ""
+
+# Extra-Umgebungsvariablen für ALLE KFP-Pods (z.B. Proxy-Einstellungen).
+# Wird in jeden Container-Spec eingefügt.
+extraEnv: []
+# Beispiel für Web-Proxy:
+# extraEnv:
+#   - name: HTTPS_PROXY
+#     value: "http://proxy.example.com:3128"
+#   - name: HTTP_PROXY
+#     value: "http://proxy.example.com:3128"
+#   - name: NO_PROXY
+#     value: "localhost,127.0.0.1,.cluster.local,10.0.0.0/8"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 15. PROFILE CONTROLLER (Multi-User: erstellt per-User Namespace-Ressourcen)
+#     Benötigt metacontroller im Cluster
+# ──────────────────────────────────────────────────────────────────────────────
+
+profileController:
+  enabled: false   # Auf true setzen wenn metacontroller installiert ist

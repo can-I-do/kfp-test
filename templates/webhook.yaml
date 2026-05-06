@@ -1,0 +1,80 @@
+{{- if .Values.cache.enabled }}
+# ─────────────────────────────────────────────────────────────────────────────
+# MutatingWebhookConfiguration – Cache-Server Webhook
+# Injiziert Cache-Metadaten in Argo-Workflow-Pods
+# ─────────────────────────────────────────────────────────────────────────────
+
+{{- $tlsSecretName := include "kfp.cacheWebhookTLSSecret" . }}
+
+{{- /* CA Bundle für das Webhook – aus generiertem oder bestehendem Secret */}}
+{{- /* Bei Helm-generiertem Cert wird caBundle inline gesetzt */}}
+{{- /* Bei cert-manager oder existingSecret muss caBundle manuell oder via cert-manager CA-Injektion gesetzt werden */}}
+
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ .Release.Namespace }}-cache-webhook
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  {{- if .Values.cache.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ printf "%s/cache-server-cert" .Release.Namespace | quote }}
+  {{- end }}
+webhooks:
+  - name: cachetrigger.kubeflow.org
+    admissionReviewVersions: ["v1", "v1beta1"]
+    clientConfig:
+      service:
+        name: cache-server
+        namespace: {{ .Release.Namespace }}
+        path: "/mutate"
+        port: 443
+      {{- if and (not .Values.cache.tls.existingSecret) (not .Values.cache.certManager.enabled) }}
+      # caBundle wird bei Helm-generiertem Cert automatisch durch einen Post-Install-Hook gesetzt.
+      # Alternativ: cert-manager.enabled=true verwenden.
+      caBundle: ""
+      {{- end }}
+    rules:
+      - operations: ["CREATE"]
+        apiGroups: ["argoproj.io"]
+        apiVersions: ["v1alpha1"]
+        resources: ["workflows"]
+    failurePolicy: Ignore
+    sideEffects: None
+    namespaceSelector:
+      matchLabels:
+        # Nur Namespaces mit diesem Label werden gecached
+        # Standardmäßig nur der eigene KFP-Namespace
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# ValidatingWebhookConfiguration – KFP Pipeline/PipelineVersion Validierung
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ .Release.Namespace }}-pipeline-webhook
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+webhooks:
+  - name: validator.pipelines.kubeflow.org
+    admissionReviewVersions: ["v1", "v1beta1"]
+    clientConfig:
+      service:
+        name: ml-pipeline
+        namespace: {{ .Release.Namespace }}
+        path: "/apis/v2beta1/validates"
+        port: 8888
+    rules:
+      - operations: ["CREATE", "UPDATE"]
+        apiGroups: ["pipelines.kubeflow.org"]
+        apiVersions: ["v2beta1"]
+        resources: ["pipelines", "pipelineversions"]
+    failurePolicy: Ignore
+    sideEffects: None
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}

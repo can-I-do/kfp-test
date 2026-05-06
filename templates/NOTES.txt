@@ -1,0 +1,150 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║         Kubeflow Pipelines {{ .Chart.AppVersion }} – Deployment-Hinweise           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Release: {{ .Release.Name }}
+Namespace: {{ .Release.Namespace }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. ZUGRIFF AUF DIE KFP UI
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{- if .Values.ingress.enabled }}
+UI erreichbar unter: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+Port-Forward (lokal testen):
+  kubectl port-forward -n {{ .Release.Namespace }} svc/ml-pipeline-ui 3000:80
+  → http://localhost:3000
+{{- end }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+2. MULTI-USER / OIDC-KONFIGURATION (Keycloak)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{- if .Values.auth.multiUser }}
+Multi-User-Modus ist AKTIV.
+Erwarteter User-ID-Header: {{ .Values.auth.userIdHeader }}
+
+Der OIDC-Proxy (oauth2-proxy / Keycloak-Gatekeeper) muss diesen Header setzen.
+Beispiel-Konfiguration für oauth2-proxy:
+  --set-authorization-header=true
+  --pass-user-headers=true
+  --set-xauthrequest=true
+
+Keycloak-Mapper: "preferred_username" → HTTP-Header "{{ .Values.auth.userIdHeader }}"
+{{- else }}
+Multi-User-Modus ist DEAKTIVIERT (Single-User).
+{{- end }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+3. ARGO WORKFLOWS – WICHTIGE HINWEISE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{- if .Values.argoWorkflows.manageConfigMap }}
+ACHTUNG: Dieser Chart überschreibt die ConfigMap "{{ .Values.argoWorkflows.configMapName }}"!
+Wenn Argo bereits eine eigene Konfiguration hat, sichert diese vorher:
+  kubectl get cm {{ .Values.argoWorkflows.configMapName }} -n {{ .Release.Namespace }} -o yaml > argo-cm-backup.yaml
+
+Nach dem Deployment: Argo-Workflow-Controller neu starten:
+  kubectl rollout restart deployment/workflow-controller -n {{ .Release.Namespace }}
+{{- else }}
+argoWorkflows.manageConfigMap=false: Die Argo-ConfigMap wird NICHT verändert.
+Füge folgendes manuell zu "{{ .Values.argoWorkflows.configMapName }}" hinzu:
+
+  artifactRepository: |
+    archiveLogs: true
+    s3:
+      endpoint: "{{ .Values.objectStore.host }}:{{ .Values.objectStore.port }}"
+      bucket: "{{ .Values.objectStore.bucket }}"
+      insecure: {{ not .Values.objectStore.secure }}
+      accessKeySecret:
+        name: mlpipeline-minio-artifact
+        key: accesskey
+      secretKeySecret:
+        name: mlpipeline-minio-artifact
+        key: secretkey
+{{- end }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4. CRD-KONFLIKTE MIT ALTER KFP-INSTALLATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{- if .Values.crds.install }}
+CRDs werden durch diesen Chart installiert.
+
+Falls CRDs bereits durch die alte Installation existieren, vor dem Deployment ausführen:
+  for crd in scheduledworkflows.kubeflow.org viewers.kubeflow.org \
+              pipelines.pipelines.kubeflow.org pipelineversions.pipelines.kubeflow.org; do
+    kubectl annotate crd $crd meta.helm.sh/release-name={{ .Release.Name }} --overwrite
+    kubectl annotate crd $crd meta.helm.sh/release-namespace={{ .Release.Namespace }} --overwrite
+    kubectl label crd $crd app.kubernetes.io/managed-by=Helm --overwrite
+  done
+
+Alternativ: crds.install=false setzen und CRDs separat pflegen.
+{{- else }}
+CRD-Installation ist DEAKTIVIERT (crds.install=false).
+Die CRDs müssen manuell aus dem Chart-Verzeichnis angewendet werden.
+{{- end }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+5. IMAGES AUS NEXUS – CHECKLISTE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Folgende Images müssen in "{{ .Values.global.imageRegistry }}" gespiegelt sein:
+
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-api-server:{{ .Values.images.apiServer.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-frontend:{{ .Values.images.frontend.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-persistence-agent:{{ .Values.images.persistenceAgent.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-scheduled-workflow-controller:{{ .Values.images.scheduledWorkflow.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-viewer-crd-controller:{{ .Values.images.viewerCrd.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-visualization-server:{{ .Values.images.visualization.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-metadata-writer:{{ .Values.images.metadataWriter.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-metadata-envoy:{{ .Values.images.metadataEnvoy.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-cache-server:{{ .Values.images.cacheServer.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-driver:{{ .Values.images.driver.tag }}
+  {{ .Values.global.imageRegistry }}/kubeflow/kfp-launcher:{{ .Values.images.launcher.tag }}
+  {{ .Values.global.imageRegistry }}/tfx-oss-public/ml_metadata_store_server:{{ .Values.images.metadataGrpc.tag }}
+  {{ .Values.global.imageRegistry }}/alpine/k8s:{{ .Values.images.profileController.tag }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+6. WEBHOOK / CACHE-SERVER TLS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{- if .Values.cache.enabled }}
+{{- if not .Values.cache.certManager.enabled }}
+Das TLS-Zertifikat für den Cache-Webhook wird von Helm auto-generiert.
+WICHTIG: Das caBundle in der MutatingWebhookConfiguration muss manuell mit
+dem CA-Zertifikat aus dem Secret "{{ include "kfp.cacheWebhookTLSSecret" . }}" befüllt werden:
+
+  CA=$(kubectl get secret {{ include "kfp.cacheWebhookTLSSecret" . }} \
+    -n {{ .Release.Namespace }} \
+    -o jsonpath='{.data.ca\.crt}')
+  kubectl patch mutatingwebhookconfiguration {{ .Release.Namespace }}-cache-webhook \
+    --type='json' \
+    -p="[{\"op\":\"replace\",\"path\":\"/webhooks/0/clientConfig/caBundle\",\"value\":\"${CA}\"}]"
+
+Alternativ: cache.certManager.enabled=true setzen (wenn cert-manager installiert).
+{{- else }}
+cert-manager wird für TLS genutzt. Issuer: {{ .Values.cache.certManager.issuerRef.name }}
+{{- end }}
+{{- end }}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+7. STATUS PRÜFEN
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+Erwartete Pods (alle Running):
+  ml-pipeline               (API Server)
+  ml-pipeline-ui            (Frontend)
+  ml-pipeline-persistenceagent
+  ml-pipeline-scheduledworkflow
+  ml-pipeline-viewer-crd
+  ml-pipeline-visualizationserver
+  metadata-grpc-deployment
+  metadata-envoy-deployment
+  metadata-writer
+  cache-server
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

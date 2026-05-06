@@ -1,0 +1,240 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Persistence Agent – überwacht Argo-Workflows und synchronisiert Status in DB
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-persistenceagent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-persistenceagent
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-persistenceagent
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-persistenceagent
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-persistenceagent
+      volumes:
+        - name: persistenceagent-sa-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: persistenceagent-sa-token
+                  expirationSeconds: 3600
+                  audience: pipelines.kubeflow.org
+      containers:
+        - name: ml-pipeline-persistenceagent
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.persistenceAgent "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.persistenceAgent.pullPolicy }}
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: TTL_SECONDS_AFTER_WORKFLOW_FINISH
+              value: "86400"
+            - name: NUM_WORKERS
+              value: "2"
+            - name: LOG_LEVEL
+              value: "info"
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          volumeMounts:
+            - mountPath: /var/run/secrets/kubeflow/tokens
+              name: persistenceagent-sa-token
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.persistenceAgent | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Scheduled Workflow Controller – erstellt Argo-Workflows für KFP-Schedules
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-scheduledworkflow
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-scheduledworkflow
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-scheduledworkflow
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-scheduledworkflow
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-scheduledworkflow
+      volumes:
+        - name: scheduledworkflow-sa-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: scheduledworkflow-sa-token
+                  expirationSeconds: 3600
+                  audience: pipelines.kubeflow.org
+      containers:
+        - name: ml-pipeline-scheduledworkflow
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.scheduledWorkflow "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.scheduledWorkflow.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 9090
+          env:
+            - name: METRICS_PORT
+              value: "9090"
+            - name: CLIENT_QPS
+              value: "10"
+            - name: RESYNC_INTERVAL_SECONDS
+              value: "30"
+            - name: CLIENT_BURST
+              value: "20"
+            - name: LOG_LEVEL
+              value: "info"
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CRON_SCHEDULE_TIMEZONE
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cronScheduleTimezone
+          volumeMounts:
+            - mountPath: /var/run/secrets/kubeflow/tokens
+              name: scheduledworkflow-sa-token
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.scheduledWorkflow | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Viewer CRD Controller – verwaltet TensorBoard-Viewer-Instanzen
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-viewer-crd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-viewer-crd
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-viewer-crd
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-viewer-crd
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-viewer-crd-service-account
+      containers:
+        - name: ml-pipeline-viewer-crd
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.viewerCrd "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.viewerCrd.pullPolicy }}
+          env:
+            - name: MAX_NUM_VIEWERS
+              value: "50"
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.viewerCrd | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Visualization Server – erzeugt Visualisierungen für Pipeline-Outputs
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-visualizationserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-visualizationserver
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-visualizationserver
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-visualizationserver
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-visualization-artifact-sa
+      containers:
+        - name: ml-pipeline-visualizationserver
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.visualization "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.visualization.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8888
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.visualization | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-pipeline-visualizationserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-visualizationserver
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: ml-pipeline-visualizationserver
+  ports:
+    - name: http
+      port: 8888
+      targetPort: http

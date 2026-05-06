@@ -1,0 +1,25 @@
+apiVersion: v2
+name: kfp-standalone
+description: |
+  Kubeflow Pipelines 2.16.0 – standalone Helm-Chart für gesicherte Rancher-Umgebungen.
+  Unterstützt externe PostgreSQL, externe S3-kompatible Object Stores, vorhandene
+  Argo-Workflow-Installation (gleicher Namespace), Multi-User mit OIDC-Header (Keycloak),
+  und private Image-Registries (Nexus).
+
+type: application
+version: 2.16.0
+appVersion: "2.16.0"
+
+keywords:
+  - kubeflow
+  - pipelines
+  - mlops
+  - argo
+
+maintainers:
+  - name: Platform Team
+    email: platform@example.com
+
+annotations:
+  # Verhindert automatisches Löschen von CRDs bei helm uninstall
+  "helm.sh/resource-policy": keep

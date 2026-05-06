@@ -1,0 +1,446 @@
+# =============================================================================
+# KFP Standalone – Umgebungsspezifische Values
+# Umgebung: preme-uctest  |  Cluster: preme  |  Projekt: sep61-aat
+# Übersetzt aus: Kubeflow 1.8.5 → KFP Standalone 2.16.0
+#
+# Deployment:
+#   helm upgrade --install kfp-v2 ./kfp-standalone \
+#     --namespace kubeflow-pipelines \
+#     --values values-preme-uctest.yaml \
+#     --create-namespace
+# =============================================================================
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 1. IMAGE-REGISTRY
+#
+# Alte Konfiguration hatte zwei Registries:
+#   imageRegistryPrivate: registry.preme-mgmt.con.idst.ibaintern.de
+#   imageRegistryPublic:  registry.idst.ibaintern.de
+#
+# Für KFP 2.16.0: Alle KFP-Images sind upstream (ghcr.io/kubeflow/, gcr.io/).
+# Diese müssen in die PUBLIC Registry gespiegelt werden, analog zum alten Muster:
+#   alt:  registry.idst.ibaintern.de/public/icp-3rd/gcr.io/ml-pipeline/api-server:1.8.5
+#   neu:  registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-api-server:2.16.0
+# ──────────────────────────────────────────────────────────────────────────────
+
+global:
+  imageRegistry: "registry.idst.ibaintern.de"
+
+imagePullSecrets:
+  - name: nexus-pull-secret   # ← muss im Namespace existieren (wie bisher)
+
+# Das Pull-Secret wird NICHT durch den Chart erstellt (existiert bereits).
+imageCredentials:
+  create: false
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2. IMAGE-PFADE
+#
+# Namenskonvention analog zum bestehenden Muster:
+#   "public/icp-3rd/<upstream-registry>/<image>:<tag>"
+#
+# Diese Images müssen in Nexus gespiegelt werden (Mirror-Liste am Ende der Datei).
+# ──────────────────────────────────────────────────────────────────────────────
+
+images:
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/api-server:1.8.5
+  apiServer:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-api-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: sep61-aat/ml-pipeline/kubeflow-pipelines-frontend:release-1.8.5-2.4.0
+  # neu: upstream-Image (kein eigener Fork mehr nötig für 2.x)
+  frontend:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-frontend
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/persistenceagent:1.8.5
+  persistenceAgent:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-persistence-agent
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/scheduledworkflow:1.8.5
+  scheduledWorkflow:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-scheduled-workflow-controller
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/viewer-crd-controller:1.8.5
+  viewerCrd:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-viewer-crd-controller
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/visualization-server:1.8.5
+  visualization:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-visualization-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/metadata-writer:1.8.5
+  metadataWriter:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-metadata-writer
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/ml-pipeline/metadata-envoy:1.8.5
+  metadataEnvoy:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-metadata-envoy
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # alt: public/icp-3rd/gcr.io/tfx-oss-public/ml_metadata_store_server:1.0.0
+  # ACHTUNG: Version auf 1.14.0 angehoben (PostgreSQL-Support erst ab 1.13)
+  metadataGrpc:
+    repository: public/icp-3rd/gcr.io/tfx-oss-public/ml_metadata_store_server
+    tag: "1.14.0"
+    pullPolicy: IfNotPresent
+
+  # alt: sep61-aat/ml-pipeline/cache-server:main
+  cacheServer:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-cache-server
+    tag: "2.16.0"
+    pullPolicy: IfNotPresent
+
+  # Wird in Pipeline-Pods injiziert (kein Deployment)
+  driver:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-driver
+    tag: "2.16.0"
+
+  launcher:
+    repository: public/icp-3rd/ghcr.io/kubeflow/kfp-launcher
+    tag: "2.16.0"
+
+  # Profile-Controller (alpine/k8s mit Python + boto3)
+  profileController:
+    repository: public/icp-3rd/docker.io/alpine/k8s
+    tag: "1.32.3"
+    pullPolicy: IfNotPresent
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. POSTGRESQL (extern)
+#
+# MIGRATION-HINWEIS:
+#   Die alte Umgebung nutzte MySQL (gcr.io/ml-pipeline/mysql:5.7-debian) mit
+#   Kerberos-Auth (principal: svc_preme_uc1@IDST.IBAINTERN.DE).
+#
+#   Für KFP 2.16.0 wird PostgreSQL verwendet. Optionen:
+#   a) Neue PostgreSQL-Instanz auf demselben RDBMS-Host anlegen
+#      → Port 49837 übernehmen, DB-User ohne Kerberos anlegen
+#   b) Separates PostgreSQL-Deployment im Cluster (für schnellen Start)
+#      → Dann hostname auf "postgres.<namespace>.svc.cluster.local" setzen
+#
+#   KERBEROS: PostgreSQL unterstützt GSSAPI/Kerberos, ist aber komplex.
+#   Empfehlung: Initialen Start mit Username/Password-Auth, Kerberos später.
+#
+#   TODO: Passwort aus Vault (idst/training/uctest) befüllen!
+# ──────────────────────────────────────────────────────────────────────────────
+
+postgresql:
+  host: "N5253022.sdst.sbaintern.de"   # ← bestehender RDBMS-Host (wie alt)
+  port: "49837"                          # ← bestehender Port (wie alt, nicht-Standard!)
+
+  # Neue Datenbanken anlegen (DB-Admin muss diese vorher erstellen):
+  pipelineDb: "kfp_mlpipeline"
+  cacheDb:    "kfp_cachedb"
+  mlmdDb:     "kfp_mlmetadata"
+
+  # Option A: Existierendes Secret (empfohlen für Produktion)
+  # Das Secret muss keys 'username' und 'password' haben.
+  # Vault-Pfad aus alter Config: idst/training/uctest
+  existingSecret: ""   # ← z.B. "kfp-db-credentials" (aus Vault-Agent befüllt)
+
+  # Option B: Direkt (nur für Entwicklung/Test!)
+  # TODO: Aus Vault (idst/training/uctest) befüllen
+  username: "svc_kfp_uctest"   # ← neu anlegen, kein Kerberos
+  password: "BITTE_AUS_VAULT_BEFUELLEN"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. OBJECT STORE (S3-kompatibel)
+#
+# Alte Config:
+#   s3.bucket:       modelltraining-dev-preme-uctest
+#   s3.endpoint:     baws-k8s-thf.idst.ibaintern.de
+#   s3.artifactsKey: workspace/artifacts/{{workflow.creationTimestamp.Y}}-...
+#   s3.pipelinesKey: workspace/pipelines
+#
+# Secret-Keys aus alter Config (maskingRules):
+#   key_name:    S3_ACCESS_KEY_ID
+#   secret_name: S3_SECRET_ACCESS_KEY
+# ──────────────────────────────────────────────────────────────────────────────
+
+objectStore:
+  host:   "baws-k8s-thf.idst.ibaintern.de"
+  port:   "443"      # ← falls HTTPS; bei HTTP auf "80" oder "9000" ändern
+  secure: true       # ← falls HTTP: auf false setzen und port anpassen
+  bucket: "modelltraining-dev-preme-uctest"
+  region: "eu-central-1"   # ← Standard-Region für baws; ggf. anpassen
+
+  # Key-Format aus alter Config übernommen:
+  keyFormat: "workspace/artifacts/{{workflow.creationTimestamp.Y}}-{{workflow.creationTimestamp.m}}-{{workflow.creationTimestamp.d}}/{{workflow.name}}/{{pod.name}}"
+
+  # Option A: Existierendes Secret (empfohlen)
+  # Secret muss keys 'accesskey' und 'secretkey' haben (KFP-internes Format).
+  # Das alte Secret hieß 'mlpipeline-minio-artifact' – wenn vorhanden, direkt nutzen:
+  existingSecret: ""   # ← z.B. "mlpipeline-minio-artifact" falls bereits migriert
+
+  # Option B: Direkt (aus Vault idst/training/uctest befüllen)
+  # Alte Env-Vars: S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY
+  accessKey: "BITTE_AUS_VAULT_BEFUELLEN"
+  secretKey: "BITTE_AUS_VAULT_BEFUELLEN"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. ARGO WORKFLOWS
+#
+# Argo läuft bereits im Namespace. Die Workflow-Controller-ConfigMap wird
+# überschrieben. Vorher sichern:
+#   kubectl get cm workflow-controller-configmap -n <ns> -o yaml > backup.yaml
+# ──────────────────────────────────────────────────────────────────────────────
+
+argoWorkflows:
+  configMapName: "workflow-controller-configmap"
+  manageConfigMap: true   # ← true = Chart überschreibt bestehende ConfigMap
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 6. AUTH / MULTI-USER (OIDC via STS)
+#
+# Alte Config:
+#   oauth2.host:          sts-i.arbeitsagentur.de
+#   oauth2.allowedGroup:  11506.uctest-ds
+#   app.adminLogin:       svc_sep63-preme
+#
+# Der OIDC-Proxy (oauth2-proxy) muss den User-ID-Header setzen.
+# KFP erwartet den Header 'kubeflow-userid' (Standard).
+# ──────────────────────────────────────────────────────────────────────────────
+
+auth:
+  multiUser: true
+  userIdHeader: "kubeflow-userid"    # ← oauth2-proxy muss diesen Header setzen
+  userIdPrefix: ""
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 7. PIPELINE-KONFIGURATION
+#
+# Alte Config:
+#   caching.enabled: false
+#   caching.default_cache_staleness: "P0D"
+#   caching.maximum_cache_staleness: "P365D"
+# ──────────────────────────────────────────────────────────────────────────────
+
+pipeline:
+  autoUpdatePipelineDefaultVersion: "true"
+  cronScheduleTimezone: "Europe/Berlin"
+  # Pipeline-Root = S3-Pfad für Pipeline-Artefakte
+  # Entspricht altem s3.pipelinesKey = workspace/pipelines
+  defaultPipelineRoot: "s3://modelltraining-dev-preme-uctest/workspace/pipelines"
+  conMaxLifeTime: "120s"
+
+  # Caching aus alter Config übernommen (deaktiviert)
+  cacheStaleness: ""
+  maximumCacheStaleness: "P365D"
+  cacheNodeRestrictions: "false"
+  artifactsProxyEnabled: "false"
+  artifactRetentionDays: "0"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 8. CACHE-SERVER (deaktiviert wie in alter Config: caching.enabled: false)
+#
+# HINWEIS: Cache-Server wird trotzdem deployt, aber der Webhook mit
+# failurePolicy: Ignore hat keinen Effekt wenn kein Cache-Treffer vorliegt.
+# Komplett deaktivieren: cache.enabled: false
+# ──────────────────────────────────────────────────────────────────────────────
+
+cache:
+  enabled: false   # ← aus alter Config: caching.enabled: false
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 9. CRDs
+#
+# Wenn die alte KFP-Installation noch im Cluster läuft und CRDs teilt,
+# muss crds.install: false gesetzt werden, bis die Adoption durchgeführt wurde.
+# Sieh DEPLOYMENT.md Schritt 3.
+# ──────────────────────────────────────────────────────────────────────────────
+
+crds:
+  install: true   # ← auf false setzen wenn alte CRDs noch aktiv sind!
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 10. WEB-PROXY
+#
+# Alte Config:
+#   webproxy.httpsProxy: http://webproxy.004-preme-uctest-webproxy.svc.cluster.local:4724
+#   webproxy.noProxy:    100.99.0.1
+#   webproxy.excludeOutboundPorts: "4724"
+#
+# In KFP 2.x werden Proxy-Settings als Env-Vars in alle Container injiziert.
+# ──────────────────────────────────────────────────────────────────────────────
+
+extraEnv:
+  - name: HTTPS_PROXY
+    value: "http://webproxy.004-preme-uctest-webproxy.svc.cluster.local:4724"
+  - name: HTTP_PROXY
+    value: "http://webproxy.004-preme-uctest-webproxy.svc.cluster.local:4724"
+  - name: NO_PROXY
+    # Cluster-interne Adressen vom Proxy ausnehmen:
+    #   100.99.0.1             = alter noProxy-Eintrag
+    #   .cluster.local         = Kubernetes-interne DNS-Namen
+    #   .svc                   = Service-Namen
+    #   10.0.0.0/8             = typisches Pod/Service-CIDR (ggf. anpassen)
+    #   N5253022.sdst.sbaintern.de = DB-Host (direkte Verbindung!)
+    #   baws-k8s-thf.idst.ibaintern.de = S3-Endpoint (direkte Verbindung!)
+    value: "100.99.0.1,localhost,127.0.0.1,.cluster.local,.svc,10.0.0.0/8,N5253022.sdst.sbaintern.de,baws-k8s-thf.idst.ibaintern.de"
+  - name: https_proxy
+    value: "http://webproxy.004-preme-uctest-webproxy.svc.cluster.local:4724"
+  - name: http_proxy
+    value: "http://webproxy.004-preme-uctest-webproxy.svc.cluster.local:4724"
+  - name: no_proxy
+    value: "100.99.0.1,localhost,127.0.0.1,.cluster.local,.svc,10.0.0.0/8,N5253022.sdst.sbaintern.de,baws-k8s-thf.idst.ibaintern.de"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 11. PRIORITY CLASS
+#
+# Alte Config: app.priorityClass: workflow-controller
+# ──────────────────────────────────────────────────────────────────────────────
+
+priorityClassName: "workflow-controller"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 12. INGRESS (Zugriff analog zur alten Umgebung)
+#
+# Alte Config erlaubte Zugriff aus:
+#   fromNamespaces: preme-uctest-ide
+#   toNamespaces:   001-oauth2-proxy, preme-uctest-mlflow, preme-uctest-webproxy
+#
+# Der Ingress selbst wird durch den oauth2-proxy-Namespace bereitgestellt.
+# KFP-UI wird über den oauth2-proxy exponiert (kein direkter Ingress hier).
+# ──────────────────────────────────────────────────────────────────────────────
+
+ingress:
+  enabled: false   # ← oauth2-proxy übernimmt das Routing (wie bisher)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 13. RESOURCES
+#
+# Alte Config hatte sehr großzügige Limits (memory: "50G" – wohl ein Tippfehler?).
+# Für den Start konservativere Werte, ggf. anpassen.
+# ──────────────────────────────────────────────────────────────────────────────
+
+resources:
+  apiServer:
+    requests:
+      cpu: "250m"
+      memory: "500Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+  frontend:
+    requests:
+      cpu: "10m"
+      memory: "70Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+  persistenceAgent:
+    requests:
+      cpu: "120m"
+      memory: "500Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+
+  scheduledWorkflow:
+    requests:
+      cpu: "100m"
+      memory: "100Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+  metadataGrpc:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+  metadataEnvoy:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+
+  metadataWriter:
+    requests:
+      cpu: "100m"
+      memory: "200Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+  cacheServer:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+
+  viewerCrd:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+
+  visualization:
+    requests:
+      cpu: "50m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "1Gi"
+
+  profileController:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 14. PROFIL-CONTROLLER (deaktiviert bis metacontroller verfügbar)
+# ──────────────────────────────────────────────────────────────────────────────
+
+profileController:
+  enabled: false
+
+# =============================================================================
+# MIRROR-CHECKLISTE FÜR NEXUS
+# Alle folgenden Images müssen in registry.idst.ibaintern.de gespiegelt werden:
+#
+# Quelle (upstream)                                      Ziel (Nexus)
+# ─────────────────────────────────────────────────────────────────────────────
+# ghcr.io/kubeflow/kfp-api-server:2.16.0                registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-api-server:2.16.0
+# ghcr.io/kubeflow/kfp-frontend:2.16.0                  registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-frontend:2.16.0
+# ghcr.io/kubeflow/kfp-persistence-agent:2.16.0         registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-persistence-agent:2.16.0
+# ghcr.io/kubeflow/kfp-scheduled-workflow-controller:2.16.0  registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-scheduled-workflow-controller:2.16.0
+# ghcr.io/kubeflow/kfp-viewer-crd-controller:2.16.0     registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-viewer-crd-controller:2.16.0
+# ghcr.io/kubeflow/kfp-visualization-server:2.16.0      registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-visualization-server:2.16.0
+# ghcr.io/kubeflow/kfp-metadata-writer:2.16.0           registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-metadata-writer:2.16.0
+# ghcr.io/kubeflow/kfp-metadata-envoy:2.16.0            registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-metadata-envoy:2.16.0
+# ghcr.io/kubeflow/kfp-cache-server:2.16.0              registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-cache-server:2.16.0
+# ghcr.io/kubeflow/kfp-driver:2.16.0                    registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-driver:2.16.0
+# ghcr.io/kubeflow/kfp-launcher:2.16.0                  registry.idst.ibaintern.de/public/icp-3rd/ghcr.io/kubeflow/kfp-launcher:2.16.0
+# gcr.io/tfx-oss-public/ml_metadata_store_server:1.14.0 registry.idst.ibaintern.de/public/icp-3rd/gcr.io/tfx-oss-public/ml_metadata_store_server:1.14.0
+# docker.io/alpine/k8s:1.32.3                           registry.idst.ibaintern.de/public/icp-3rd/docker.io/alpine/k8s:1.32.3
+# =============================================================================

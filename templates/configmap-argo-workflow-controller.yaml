@@ -1,0 +1,41 @@
+{{- if .Values.argoWorkflows.manageConfigMap }}
+# Patcht die Argo Workflow-Controller-Konfiguration für KFP.
+# WICHTIG: Diese ConfigMap überschreibt eine bestehende Argo-Installation!
+# Wenn argoWorkflows.manageConfigMap=false, muss sie manuell angepasst werden
+# (siehe NOTES.txt für den erforderlichen Inhalt).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.argoWorkflows.configMapName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  annotations:
+    # Verhindert, dass Argo seinen eigenen Wert zurückschreibt
+    helm.sh/resource-policy: keep
+data:
+  artifactRepository: |
+    archiveLogs: true
+    s3:
+      endpoint: "{{ .Values.objectStore.host }}:{{ .Values.objectStore.port }}"
+      bucket: "{{ .Values.objectStore.bucket }}"
+      insecure: {{ not .Values.objectStore.secure }}
+      keyFormat: "{{ .Values.objectStore.keyFormat }}"
+      accessKeySecret:
+        name: mlpipeline-minio-artifact
+        key: accesskey
+      secretKeySecret:
+        name: mlpipeline-minio-artifact
+        key: secretkey
+  executor: |
+    imagePullPolicy: IfNotPresent
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+      seccompProfile:
+        type: RuntimeDefault
+{{- end }}

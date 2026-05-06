@@ -1,0 +1,150 @@
+{{- if .Values.cache.enabled }}
+# ─────────────────────────────────────────────────────────────────────────────
+# Cache Server – Webhook-basiertes Step-Caching für KFP-Pipelines
+# ─────────────────────────────────────────────────────────────────────────────
+{{- $tlsSecretName := include "kfp.cacheWebhookTLSSecret" . }}
+
+{{- if and (not .Values.cache.tls.existingSecret) (not .Values.cache.certManager.enabled) }}
+{{- /* Selbst-signiertes Zertifikat via Helm genSelfSignedCert generieren */}}
+{{- $altNames := list (printf "cache-server.%s.svc" .Release.Namespace) (printf "cache-server.%s.svc.cluster.local" .Release.Namespace) "cache-server" }}
+{{- $ca := genCA "kfp-cache-ca" (int .Values.cache.tls.certValidity | mul 365) }}
+{{- $cert := genSignedCert "cache-server" nil $altNames (int .Values.cache.tls.certValidity | mul 365) $ca }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $tlsSecretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $cert.Cert | b64enc }}
+  tls.key: {{ $cert.Key | b64enc }}
+  ca.crt:  {{ $ca.Cert | b64enc }}
+---
+{{- end }}
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: cache-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache-server
+  template:
+    metadata:
+      labels:
+        app: cache-server
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: kubeflow-pipelines-cache
+      volumes:
+        - name: webhook-tls-certs
+          secret:
+            secretName: {{ $tlsSecretName }}
+      containers:
+        - name: server
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.cacheServer "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.cacheServer.pullPolicy }}
+          env:
+            - name: DEFAULT_CACHE_STALENESS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: DEFAULT_CACHE_STALENESS
+            - name: MAXIMUM_CACHE_STALENESS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: MAXIMUM_CACHE_STALENESS
+            - name: CACHE_IMAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheImage
+            - name: CACHE_NODE_RESTRICTIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheNodeRestrictions
+            - name: DBCONFIG_DRIVER
+              value: "pgx"
+            - name: DBCONFIG_DB_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheDb
+            - name: DBCONFIG_HOST_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresHost
+            - name: DBCONFIG_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresPort
+            - name: DBCONFIG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: username
+            - name: DBCONFIG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: password
+            - name: NAMESPACE_TO_WATCH
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WEBHOOK_PORT
+              value: "8443"
+          args:
+            - "--db_driver=$(DBCONFIG_DRIVER)"
+            - "--db_host=$(DBCONFIG_HOST_NAME)"
+            - "--db_port=$(DBCONFIG_PORT)"
+            - "--db_name=$(DBCONFIG_DB_NAME)"
+            - "--db_user=$(DBCONFIG_USER)"
+            - "--db_password=$(DBCONFIG_PASSWORD)"
+            - "--namespace_to_watch=$(NAMESPACE_TO_WATCH)"
+            - "--listen_port=$(WEBHOOK_PORT)"
+          ports:
+            - containerPort: 8443
+              name: webhook-api
+          volumeMounts:
+            - name: webhook-tls-certs
+              mountPath: /etc/webhook/certs
+              readOnly: true
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.cacheServer | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cache-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: cache-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: cache-server
+  ports:
+    - name: webhook-api
+      port: 443
+      targetPort: webhook-api
+{{- end }}

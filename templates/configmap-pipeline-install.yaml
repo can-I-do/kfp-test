@@ -1,0 +1,59 @@
+# Zentrale KFP-Konfiguration – wird von allen Komponenten gelesen
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pipeline-install-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+data:
+  # App-Version
+  appVersion: {{ .Chart.AppVersion | quote }}
+
+  # Datenbank-Typ
+  dbType: "postgres"
+
+  # PostgreSQL
+  postgresHost: {{ .Values.postgresql.host | quote }}
+  postgresPort: {{ .Values.postgresql.port | quote }}
+  dbHost:       {{ .Values.postgresql.host | quote }}
+  dbPort:       {{ .Values.postgresql.port | quote }}
+  pipelineDb:   {{ .Values.postgresql.pipelineDb | quote }}
+  cacheDb:      {{ .Values.postgresql.cacheDb | quote }}
+  mlmdDb:       {{ .Values.postgresql.mlmdDb | quote }}
+  ConMaxLifeTime: {{ .Values.pipeline.conMaxLifeTime | quote }}
+
+  # Object Store (S3-kompatibel)
+  bucketName: {{ .Values.objectStore.bucket | quote }}
+  {{- if .Values.pipeline.defaultPipelineRoot }}
+  defaultPipelineRoot: {{ .Values.pipeline.defaultPipelineRoot | quote }}
+  {{- else }}
+  defaultPipelineRoot: {{ printf "s3://%s" .Values.objectStore.bucket | quote }}
+  {{- end }}
+
+  # Pipeline-Verhalten
+  autoUpdatePipelineDefaultVersion: {{ .Values.pipeline.autoUpdatePipelineDefaultVersion | quote }}
+  cronScheduleTimezone: {{ .Values.pipeline.cronScheduleTimezone | quote }}
+
+  # Cache
+  cacheImage: {{ include "kfp.image" (dict "imageConfig" .Values.images.cacheServer "global" .Values.global) | quote }}
+  cacheNodeRestrictions: {{ .Values.pipeline.cacheNodeRestrictions | quote }}
+  DEFAULT_CACHE_STALENESS: {{ .Values.pipeline.cacheStaleness | quote }}
+  MAXIMUM_CACHE_STALENESS: {{ .Values.pipeline.maximumCacheStaleness | quote }}
+
+  # UI / Artifacts Proxy
+  ARTIFACTS_PROXY_ENABLED: {{ .Values.pipeline.artifactsProxyEnabled | quote }}
+  ARTIFACT_RETENTION_DAYS: {{ .Values.pipeline.artifactRetentionDays | quote }}
+
+  # Cluster
+  CLUSTER_DOMAIN: "cluster.local"
+
+  {{- if .Values.pipeline.defaultRunAsUser }}
+  defaultSecurityContextRunAsUser:    {{ .Values.pipeline.defaultRunAsUser | quote }}
+  {{- end }}
+  {{- if .Values.pipeline.defaultRunAsGroup }}
+  defaultSecurityContextRunAsGroup:   {{ .Values.pipeline.defaultRunAsGroup | quote }}
+  {{- end }}
+  {{- if .Values.pipeline.defaultRunAsNonRoot }}
+  defaultSecurityContextRunAsNonRoot: {{ .Values.pipeline.defaultRunAsNonRoot | quote }}
+  {{- end }}
