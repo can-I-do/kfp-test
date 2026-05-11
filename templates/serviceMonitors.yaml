@@ -1,0 +1,38 @@
+{{- if .Values.prometheus.enabled }}
+# =============================================================================
+# Prometheus ServiceMonitors
+# Voraussetzung: prometheus-operator (CRD monitoring.coreos.com/v1) im Cluster.
+#
+# Wie im alten preme-Chart: erfasst /metrics vom Argo workflow-controller.
+# Selector zielt auf den Service 'workflow-controller-metrics' (Argo-Default-Naming),
+# der im gleichen Namespace existieren muss.
+# =============================================================================
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: workflow-controller-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: workflow-controller
+  endpoints:
+    - path: /metrics
+      port: http-metrics
+      targetPort: 9090
+      {{- if .Values.istio.enabled }}
+      # Wenn Istio mTLS erzwingt, müssen wir die Sidecar-Zertifikate für
+      # den Prometheus-Scrape mitgeben (gleicher Pattern wie preme).
+      scheme: https
+      tlsConfig:
+        caFile: /etc/istio-certs/root-cert.pem
+        certFile: /etc/istio-certs/cert-chain.pem
+        keyFile: /etc/istio-certs/key.pem
+        insecureSkipVerify: true
+      {{- else }}
+      scheme: http
+      {{- end }}
+{{- end }}

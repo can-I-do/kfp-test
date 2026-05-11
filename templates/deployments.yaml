@@ -1,0 +1,776 @@
+# =============================================================================
+# Kubeflow Pipelines – Alle Deployments
+# Konsolidiert aus: deployment-apiserver.yaml, deployment-agents.yaml,
+#                   deployment-cache.yaml, deployment-metadata.yaml,
+#                   deployment-ui.yaml
+# Reihenfolge orientiert sich am alten preme-Chart (deployments.yaml).
+# Zugehörige Service-Resources liegen in services.yaml,
+# Cache-Webhook-TLS-Secret liegt in secrets.yaml.
+# =============================================================================
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# API-Server – zentrale KFP-API
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline
+      containers:
+        - name: ml-pipeline-api-server
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.apiServer "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.apiServer.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8888
+            - name: grpc
+              containerPort: 8887
+          env:
+            - name: LOG_LEVEL
+              value: "info"
+            - name: PIPELINE_LOG_LEVEL
+              value: "1"
+            - name: PUBLISH_LOGS
+              value: "true"
+            - name: AUTO_UPDATE_PIPELINE_DEFAULT_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: autoUpdatePipelineDefaultVersion
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CLUSTER_DOMAIN
+              value: "cluster.local"
+            # Object Store
+            - name: OBJECTSTORECONFIG_SECURE
+              value: {{ .Values.objectStore.secure | quote }}
+            - name: OBJECTSTORECONFIG_BUCKETNAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: bucketName
+            - name: OBJECTSTORECONFIG_HOST
+              value: {{ .Values.objectStore.host | quote }}
+            - name: OBJECTSTORECONFIG_PORT
+              value: {{ .Values.objectStore.port | quote }}
+            - name: OBJECTSTORECONFIG_ACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: accesskey
+            - name: OBJECTSTORECONFIG_SECRETACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: secretkey
+            # DB (PostgreSQL)
+            - name: DB_DRIVER_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: dbType
+            - name: DBCONFIG_CONMAXLIFETIME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: ConMaxLifeTime
+            - name: DBCONFIG_POSTGRESQLCONFIG_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresHost
+            - name: DBCONFIG_POSTGRESQLCONFIG_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresPort
+            - name: DBCONFIG_POSTGRESQLCONFIG_DBNAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: pipelineDb
+            - name: DBCONFIG_POSTGRESQLCONFIG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: username
+            - name: DBCONFIG_POSTGRESQLCONFIG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: password
+            # Runtime-Images (werden in Argo-Workflow-Pods injiziert)
+            - name: V2_DRIVER_IMAGE
+              value: {{ include "kfp.image" (dict "imageConfig" .Values.images.driver "global" .Values.global) | quote }}
+            - name: V2_LAUNCHER_IMAGE
+              value: {{ include "kfp.image" (dict "imageConfig" .Values.images.launcher "global" .Values.global) | quote }}
+            # Multi-User Auth
+            {{- if .Values.auth.multiUser }}
+            - name: KUBEFLOW_USERID_HEADER
+              value: {{ .Values.auth.userIdHeader | quote }}
+            - name: KUBEFLOW_USERID_PREFIX
+              value: {{ .Values.auth.userIdPrefix | quote }}
+            {{- end }}
+            - name: COMPILED_PIPELINE_SPEC_PATCH
+              value: "{}"
+            {{- if .Values.pipeline.defaultRunAsUser }}
+            - name: DEFAULT_SECURITY_CONTEXT_RUN_AS_USER
+              value: {{ .Values.pipeline.defaultRunAsUser | quote }}
+            {{- end }}
+            {{- if .Values.pipeline.defaultRunAsGroup }}
+            - name: DEFAULT_SECURITY_CONTEXT_RUN_AS_GROUP
+              value: {{ .Values.pipeline.defaultRunAsGroup | quote }}
+            {{- end }}
+            {{- if .Values.pipeline.defaultRunAsNonRoot }}
+            - name: DEFAULT_SECURITY_CONTEXT_RUN_AS_NON_ROOT
+              value: {{ .Values.pipeline.defaultRunAsNonRoot | quote }}
+            {{- end }}
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /apis/v1beta1/healthz
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /apis/v1beta1/healthz
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          startupProbe:
+            httpGet:
+              path: /apis/v1beta1/healthz
+              port: 8888
+            failureThreshold: 12
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.apiServer | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# UI / Frontend
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-ui
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-ui
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-ui
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-ui
+      volumes:
+        - name: config-volume
+          configMap:
+            name: ml-pipeline-ui-configmap
+      containers:
+        - name: ml-pipeline-ui
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.frontend "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.frontend.pullPolicy }}
+          ports:
+            - containerPort: 3000
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/config
+              readOnly: true
+          env:
+            - name: VIEWER_TENSORBOARD_POD_TEMPLATE_SPEC_PATH
+              value: /etc/config/viewer-pod-template.json
+            - name: MINIO_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: accesskey
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: secretkey
+            - name: ALLOW_CUSTOM_VISUALIZATIONS
+              value: "true"
+            - name: FRONTEND_SERVER_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ARGO_ARCHIVE_LOGS
+              value: "true"
+            - name: DISABLE_GKE_METADATA
+              value: "true"
+            - name: CLUSTER_DOMAIN
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: CLUSTER_DOMAIN
+                  optional: true
+            - name: ARTIFACTS_SERVICE_PROXY_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: ARTIFACTS_PROXY_ENABLED
+                  optional: true
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /apis/v1beta1/healthz
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /apis/v1beta1/healthz
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.frontend | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Persistence Agent – überwacht Argo-Workflows und synchronisiert Status in DB
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-persistenceagent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-persistenceagent
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-persistenceagent
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-persistenceagent
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-persistenceagent
+      volumes:
+        - name: persistenceagent-sa-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: persistenceagent-sa-token
+                  expirationSeconds: 3600
+                  audience: pipelines.kubeflow.org
+      containers:
+        - name: ml-pipeline-persistenceagent
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.persistenceAgent "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.persistenceAgent.pullPolicy }}
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: TTL_SECONDS_AFTER_WORKFLOW_FINISH
+              value: "86400"
+            - name: NUM_WORKERS
+              value: "2"
+            - name: LOG_LEVEL
+              value: "info"
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          volumeMounts:
+            - mountPath: /var/run/secrets/kubeflow/tokens
+              name: persistenceagent-sa-token
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.persistenceAgent | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Scheduled Workflow Controller – erstellt Argo-Workflows für KFP-Schedules
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-scheduledworkflow
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-scheduledworkflow
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-scheduledworkflow
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-scheduledworkflow
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-scheduledworkflow
+      volumes:
+        - name: scheduledworkflow-sa-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: scheduledworkflow-sa-token
+                  expirationSeconds: 3600
+                  audience: pipelines.kubeflow.org
+      containers:
+        - name: ml-pipeline-scheduledworkflow
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.scheduledWorkflow "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.scheduledWorkflow.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 9090
+          env:
+            - name: METRICS_PORT
+              value: "9090"
+            - name: CLIENT_QPS
+              value: "10"
+            - name: RESYNC_INTERVAL_SECONDS
+              value: "30"
+            - name: CLIENT_BURST
+              value: "20"
+            - name: LOG_LEVEL
+              value: "info"
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CRON_SCHEDULE_TIMEZONE
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cronScheduleTimezone
+          volumeMounts:
+            - mountPath: /var/run/secrets/kubeflow/tokens
+              name: scheduledworkflow-sa-token
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.scheduledWorkflow | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Viewer CRD Controller – verwaltet TensorBoard-Viewer-Instanzen
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-viewer-crd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-viewer-crd
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-viewer-crd
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-viewer-crd
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-viewer-crd-service-account
+      containers:
+        - name: ml-pipeline-viewer-crd
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.viewerCrd "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.viewerCrd.pullPolicy }}
+          env:
+            - name: MAX_NUM_VIEWERS
+              value: "50"
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.viewerCrd | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Visualization Server – erzeugt Visualisierungen für Pipeline-Outputs
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-visualizationserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-visualizationserver
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: ml-pipeline-visualizationserver
+  template:
+    metadata:
+      labels:
+        app: ml-pipeline-visualizationserver
+      annotations:
+        {{- include "kfp.podAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: ml-pipeline-visualization-artifact-sa
+      containers:
+        - name: ml-pipeline-visualizationserver
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.visualization "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.visualization.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8888
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8888
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.visualization | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# MLMD gRPC Server – ML Metadata Store (verbindet sich mit PostgreSQL)
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metadata-grpc-deployment
+  namespace: {{ .Release.Namespace }}
+  labels:
+    component: metadata-grpc-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      component: metadata-grpc-server
+  template:
+    metadata:
+      labels:
+        component: metadata-grpc-server
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: metadata-grpc-server
+      containers:
+        - name: container
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.metadataGrpc "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.metadataGrpc.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: metadata-postgres-db-parameters
+            - configMapRef:
+                name: metadata-grpc-configmap
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: password
+          command: ["/bin/metadata_store_server"]
+          args:
+            - "--grpc_port=$(METADATA_GRPC_SERVICE_PORT)"
+            - "--metadata_source_config_type=postgresql"
+            - "--postgres_config_host=$(MLMD_DB_HOST)"
+            - "--postgres_config_port=$(POSTGRES_PORT)"
+            - "--postgres_config_dbname=$(POSTGRES_DBNAME)"
+            - "--postgres_config_user=$(POSTGRES_USER)"
+            - "--postgres_config_password=$(POSTGRES_PASSWORD)"
+            - "--enable_database_upgrade=true"
+            - "--grpc_channel_arguments=grpc.max_metadata_size=16384,grpc.max_receive_message_length=104857600,grpc.max_send_message_length=104857600"
+          ports:
+            - name: grpc-api
+              containerPort: 8080
+          livenessProbe:
+            tcpSocket:
+              port: grpc-api
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          readinessProbe:
+            tcpSocket:
+              port: grpc-api
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.metadataGrpc | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Metadata Envoy – gRPC-Web Proxy für Browser-Zugriff auf MLMD
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metadata-envoy-deployment
+  namespace: {{ .Release.Namespace }}
+  labels:
+    component: metadata-envoy
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      component: metadata-envoy
+  template:
+    metadata:
+      labels:
+        component: metadata-envoy
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: metadata-envoy-configmap
+      containers:
+        - name: container
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.metadataEnvoy "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.metadataEnvoy.pullPolicy }}
+          args: ["/etc/envoy/envoy-config.yaml"]
+          ports:
+            - name: md-envoy
+              containerPort: 9090
+            - name: envoy-admin
+              containerPort: 9901
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/envoy
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.metadataEnvoy | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Metadata Writer – liest Argo-Workflow-Status und schreibt in MLMD
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metadata-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: metadata-writer
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: metadata-writer
+  template:
+    metadata:
+      labels:
+        app: metadata-writer
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: kubeflow-pipelines-metadata-writer
+      containers:
+        - name: main
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.metadataWriter "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.metadataWriter.pullPolicy }}
+          env:
+            - name: NAMESPACE_TO_WATCH
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.metadataWriter | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+{{- if .Values.cache.enabled }}
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Cache Server – Webhook-basiertes Step-Caching für KFP-Pipelines
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: cache-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache-server
+  template:
+    metadata:
+      labels:
+        app: cache-server
+      annotations:
+        {{- include "kfp.cacheServerAnnotations" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: kubeflow-pipelines-cache
+      volumes:
+        - name: webhook-tls-certs
+          secret:
+            secretName: {{ include "kfp.cacheWebhookTLSSecret" . }}
+      containers:
+        - name: server
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.images.cacheServer "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.images.cacheServer.pullPolicy }}
+          env:
+            - name: DEFAULT_CACHE_STALENESS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: DEFAULT_CACHE_STALENESS
+            - name: MAXIMUM_CACHE_STALENESS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: MAXIMUM_CACHE_STALENESS
+            - name: CACHE_IMAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheImage
+            - name: CACHE_NODE_RESTRICTIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheNodeRestrictions
+            - name: DBCONFIG_DRIVER
+              value: "pgx"
+            - name: DBCONFIG_DB_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: cacheDb
+            - name: DBCONFIG_HOST_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresHost
+            - name: DBCONFIG_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: postgresPort
+            - name: DBCONFIG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: username
+            - name: DBCONFIG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.dbSecretName" . }}
+                  key: password
+            - name: NAMESPACE_TO_WATCH
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WEBHOOK_PORT
+              value: "8443"
+          args:
+            - "--db_driver=$(DBCONFIG_DRIVER)"
+            - "--db_host=$(DBCONFIG_HOST_NAME)"
+            - "--db_port=$(DBCONFIG_PORT)"
+            - "--db_name=$(DBCONFIG_DB_NAME)"
+            - "--db_user=$(DBCONFIG_USER)"
+            - "--db_password=$(DBCONFIG_PASSWORD)"
+            - "--namespace_to_watch=$(NAMESPACE_TO_WATCH)"
+            - "--listen_port=$(WEBHOOK_PORT)"
+          ports:
+            - containerPort: 8443
+              name: webhook-api
+          volumeMounts:
+            - name: webhook-tls-certs
+              mountPath: /etc/webhook/certs
+              readOnly: true
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.cacheServer | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+{{- end }}

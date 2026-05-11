@@ -1,0 +1,169 @@
+{{- if .Values.prerequisites.enabled }}
+# =============================================================================
+# Prerequisite Resources – legt vor dem KFP-Install die benötigten
+# PostgreSQL-Datenbanken und (optional) den S3-Bucket an.
+#
+# Läuft als Helm pre-install/pre-upgrade Hook.
+# Wird übersprungen wenn .Values.prerequisites.enabled = false.
+#
+# WICHTIG: Erfordert eine Admin-Identität auf dem PostgreSQL-Server, die
+# Datenbanken anlegen darf. Setze entweder ein existingSecret oder die
+# adminUsername/adminPassword direkt unter .Values.prerequisites.postgres.
+# =============================================================================
+{{- $admSecret := printf "%s-prereq-admin" (include "kfp.fullname" .) }}
+{{- if not .Values.prerequisites.postgres.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $admSecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation
+type: Opaque
+stringData:
+  PGUSER: {{ .Values.prerequisites.postgres.adminUsername | default .Values.postgresql.username | quote }}
+  PGPASSWORD: {{ .Values.prerequisites.postgres.adminPassword | default .Values.postgresql.password | quote }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "kfp.fullname" . }}-prereq-databases
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "kfp.selectorLabels" . | nindent 8 }}
+        job: prereq-databases
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: createdb
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.prerequisites.postgres.image "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.prerequisites.postgres.image.pullPolicy }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.prerequisites.postgres.existingSecret | default $admSecret }}
+          env:
+            - name: PGHOST
+              value: {{ .Values.postgresql.host | quote }}
+            - name: PGPORT
+              value: {{ .Values.postgresql.port | quote }}
+            - name: PIPELINE_DB
+              value: {{ .Values.postgresql.pipelineDb | quote }}
+            - name: CACHE_DB
+              value: {{ .Values.postgresql.cacheDb | quote }}
+            - name: MLMD_DB
+              value: {{ .Values.postgresql.mlmdDb | quote }}
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              for db in "$PIPELINE_DB" "$CACHE_DB" "$MLMD_DB"; do
+                echo "Ensuring database $db exists..."
+                psql -h "$PGHOST" -p "$PGPORT" -d postgres -tc \
+                     "SELECT 1 FROM pg_database WHERE datname = '$db'" \
+                     | grep -q 1 \
+                  || psql -h "$PGHOST" -p "$PGPORT" -d postgres -c \
+                          "CREATE DATABASE \"$db\""
+              done
+              echo "All databases present."
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.prerequisites.postgres.resources | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+{{- if .Values.prerequisites.s3.enabled }}
+---
+# Optional: S3-Bucket via mc (MinIO-Client) erstellen, falls noch nicht vorhanden.
+# Funktioniert mit MinIO und allen S3-kompatiblen Object Stores.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "kfp.fullname" . }}-prereq-bucket
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "kfp.selectorLabels" . | nindent 8 }}
+        job: prereq-bucket
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      securityContext:
+        {{- include "kfp.podSecurityContext" . | nindent 8 }}
+      {{- include "kfp.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: createbucket
+          image: {{ include "kfp.image" (dict "imageConfig" .Values.prerequisites.s3.image "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.prerequisites.s3.image.pullPolicy }}
+          env:
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: accesskey
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kfp.s3SecretName" . }}
+                  key: secretkey
+            - name: S3_HOST
+              value: {{ .Values.objectStore.host | quote }}
+            - name: S3_PORT
+              value: {{ .Values.objectStore.port | quote }}
+            - name: S3_BUCKET
+              value: {{ .Values.objectStore.bucket | quote }}
+            - name: S3_SECURE
+              value: {{ .Values.objectStore.secure | quote }}
+            {{- include "kfp.extraEnv" . | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              SCHEME="http"
+              if [ "$S3_SECURE" = "true" ]; then SCHEME="https"; fi
+              mc alias set kfp "$SCHEME://$S3_HOST:$S3_PORT" "$S3_ACCESS_KEY" "$S3_SECRET_KEY"
+              if ! mc ls "kfp/$S3_BUCKET" >/dev/null 2>&1; then
+                echo "Creating bucket $S3_BUCKET ..."
+                mc mb "kfp/$S3_BUCKET"
+              else
+                echo "Bucket $S3_BUCKET already exists."
+              fi
+          securityContext:
+            {{- include "kfp.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.prerequisites.s3.resources | nindent 12 }}
+      {{- include "kfp.scheduling" . | nindent 6 }}
+{{- end }}
+{{- end }}

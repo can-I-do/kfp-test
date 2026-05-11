@@ -1,0 +1,44 @@
+{{- if and .Values.cache.enabled .Values.cache.certManager.enabled }}
+# =============================================================================
+# cert-manager Certificate für den Cache-Webhook
+#
+# Wird nur erzeugt wenn:
+#   cache.enabled: true  AND  cache.certManager.enabled: true
+#
+# Andernfalls erzeugt secrets.yaml ein selbst-signiertes Zertifikat
+# via Helm genSelfSignedCert — das ist gleichwertig, aber rotiert nicht.
+#
+# Voraussetzung: cert-manager im Cluster, Issuer/ClusterIssuer existiert
+# (Name aus .Values.cache.certManager.issuerRef.name).
+# =============================================================================
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cache-webhook-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "kfp.cacheWebhookTLSSecret" . }}
+  duration: 8760h    # 1y
+  renewBefore: 720h  # 30d
+  commonName: cache-server.{{ .Release.Namespace }}.svc.cluster.local
+  isCA: false
+  privateKey:
+    algorithm: RSA
+    encoding: PKCS1
+    size: 2048
+  usages:
+    - server auth
+    - client auth
+  dnsNames:
+    - cache-server
+    - cache-server.{{ .Release.Namespace }}
+    - cache-server.{{ .Release.Namespace }}.svc
+    - cache-server.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    name: {{ .Values.cache.certManager.issuerRef.name }}
+    kind: {{ .Values.cache.certManager.issuerRef.kind }}
+    group: cert-manager.io
+{{- end }}

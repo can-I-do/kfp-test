@@ -1,8 +1,11 @@
 {{- if .Values.argoWorkflows.manageConfigMap }}
-# Patcht die Argo Workflow-Controller-Konfiguration für KFP.
+# =============================================================================
+# Argo Workflow-Controller ConfigMap
+# Patcht die Konfiguration des Argo workflow-controllers für KFP.
 # WICHTIG: Diese ConfigMap überschreibt eine bestehende Argo-Installation!
 # Wenn argoWorkflows.manageConfigMap=false, muss sie manuell angepasst werden
 # (siehe NOTES.txt für den erforderlichen Inhalt).
+# =============================================================================
 apiVersion: v1
 kind: ConfigMap
 metadata:

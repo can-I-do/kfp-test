@@ -473,3 +473,58 @@ istio:
   dbServiceEntry:
     enabled: true
     protocol: TLS   # TLS oder TCP
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 19. PROMETHEUS / SERVICE-MONITORS
+#     Erzeugt monitoring.coreos.com/v1 ServiceMonitor-Ressourcen.
+#     Voraussetzung: prometheus-operator im Cluster.
+# ──────────────────────────────────────────────────────────────────────────────
+
+prometheus:
+  enabled: false
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 20. PREREQUISITE-RESOURCES
+#     pre-install/pre-upgrade Hooks die DB-Schemas und (optional) den
+#     S3-Bucket vor dem eigentlichen KFP-Deployment anlegen.
+# ──────────────────────────────────────────────────────────────────────────────
+
+prerequisites:
+  enabled: false
+
+  postgres:
+    # Image mit psql-Client
+    image:
+      repository: bitnami/postgresql
+      tag: "16"
+      pullPolicy: IfNotPresent
+
+    # Option A: existing Secret mit keys PGUSER/PGPASSWORD (Admin-Identität!)
+    existingSecret: ""
+
+    # Option B: Direkt eintragen. Wenn leer, fallen wir auf
+    # postgresql.username/password zurück (nur sinnvoll, falls dieser User
+    # CREATE DATABASE Recht hat).
+    adminUsername: ""
+    adminPassword: ""
+
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits: {}
+
+  s3:
+    enabled: false
+
+    # Image mit mc (MinIO-Client)
+    image:
+      repository: minio/mc
+      tag: "RELEASE.2024-11-21T17-21-54Z"
+      pullPolicy: IfNotPresent
+
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits: {}

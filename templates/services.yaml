@@ -1,0 +1,111 @@
+# =============================================================================
+# Kubeflow Pipelines – Alle Services
+# Konsolidiert aus den ehemaligen deployment-*.yaml Dateien.
+# =============================================================================
+---
+# API-Server
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-pipeline
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: ml-pipeline
+  ports:
+    - name: http
+      port: 8888
+      targetPort: http
+    - name: grpc
+      port: 8887
+      targetPort: grpc
+---
+# UI / Frontend
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-pipeline-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-ui
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: ml-pipeline-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+---
+# MLMD gRPC Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: metadata-grpc-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    component: metadata-grpc-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    component: metadata-grpc-server
+  ports:
+    - name: grpc-api
+      port: 8080
+      targetPort: grpc-api
+---
+# Metadata Envoy
+apiVersion: v1
+kind: Service
+metadata:
+  name: metadata-envoy-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    component: metadata-envoy
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    component: metadata-envoy
+  ports:
+    - name: md-envoy
+      port: 9090
+      targetPort: md-envoy
+---
+# Visualization Server
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-pipeline-visualizationserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: ml-pipeline-visualizationserver
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: ml-pipeline-visualizationserver
+  ports:
+    - name: http
+      port: 8888
+      targetPort: http
+{{- if .Values.cache.enabled }}
+---
+# Cache Server (Webhook)
+apiVersion: v1
+kind: Service
+metadata:
+  name: cache-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: cache-server
+    {{- include "kfp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: cache-server
+  ports:
+    - name: webhook-api
+      port: 443
+      targetPort: webhook-api
+{{- end }}
